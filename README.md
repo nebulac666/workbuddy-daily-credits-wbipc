@@ -97,6 +97,21 @@ schtasks /Create /TN "WorkBuddyDailyCredits" /TR 'python "C:\Users\你的用户�
 
 **脚本完全一样**（Windows 都是 `wbipc_win.py`，Mac 都是 `wbipc_mac.py`，跑的都是同一条命令），区别只是谁来按时启动：一类由 WorkBuddy 到点运行并给你发中文汇报，另一类由电脑系统后台直接运行、不显示对话。**选一种就好，不用两个都设。**
 
+## 跑完的结果在哪看
+
+脚本每次跑完都会输出一段结果（签到得几分、连登奖励、抽到什么、猫猫旅行派出还是领取），**不弹窗、不发通知、也不会自动存成文件**。
+
+- **用 WorkBuddy 跑（方式一）**：不用看原始输出，WorkBuddy 会把它整理成四部分中文简报发给你。
+- **电脑自带功能、手动跑（方式二第 1 步）**：直接在终端窗口里就能看到。
+- **电脑自带功能、定时跑（方式二第 2 步）**：后台执行，默认看不到输出。想留一份记录，按下面改一下：
+  - **Mac**：在 `crontab` 那一行末尾加上 ` >> ~/Downloads/wb-credits.log 2>&1`。以后打开「下载」文件夹里的 `wb-credits.log` 就能看到每次结果。
+  - **Windows**：在放脚本的文件夹里用记事本新建一个 `run-credits.bat`，内容如下；再把方式二那条 `schtasks` 命令里引号中的 `python "C:\...\wbipc_win.py" all` 换成 `"C:\Users\你的用户名\Downloads\run-credits.bat"`（改成你的实际路径）。以后打开「下载」文件夹里的 `wb-credits.log` 就能看到每次结果。
+
+    ```bat
+    @echo off
+    python "%~dp0wbipc_win.py" all >> "%USERPROFILE%\Downloads\wb-credits.log" 2>&1
+    ```
+
 ## 看到这些提示都是正常的，不用管
 
 | 看到什么 | 什么意思 |
