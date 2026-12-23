@@ -1,0 +1,15 @@
+# 凭据与本机端点文件，绝不入库
+endpoint.json
+*.ticket
+*.token
+*.cookie
+workbuddy-desktop.info
+checkin-rt.json
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.pyc
+
+# 日志
+*.log
