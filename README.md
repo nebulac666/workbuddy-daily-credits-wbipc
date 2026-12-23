@@ -40,9 +40,32 @@ python3 wbipc_mac.py all
 
 ## 设成每天自动运行（推荐，设一次就不管了）
 
-### Windows：复制一条命令
+有两种方式，**任选一种**即可，不需要都设。
 
-打开 PowerShell（按 `Win + R`，输入 `powershell` 回车），把下面这行里的**路径改成你实际放脚本的文件夹**，粘贴回车：
+### 方式一：在 WorkBuddy 里建定时任务（Windows / Mac 通用，最简单）
+
+在 WorkBuddy 里打开「定时任务」（或「自动化」），新建一个**每天 8:30** 执行的任务，把下面这段话复制进去，只把路径改成你电脑上脚本的实际位置：
+
+```text
+每天自动领取 WorkBuddy 积分，全程不要点任何界面、不要输出凭据或原始结果。
+
+先运行检查命令，确认输出里 "ok": true 后再运行领取命令：
+- Windows 电脑：
+  python "C:\Users\你的用户名\Downloads\wbipc_win.py" selftest
+  python "C:\Users\你的用户名\Downloads\wbipc_win.py" all
+- Mac 电脑：
+  python3 /Users/你的用户名/Downloads/wbipc_mac.py selftest
+  python3 /Users/你的用户名/Downloads/wbipc_mac.py all
+
+按四部分用中文简要汇报：每日签到（有没有领到、多少分、连续几天）、连登奖励、抽奖、猫猫旅行（派出地点和到达时间，或领到多少分）。
+如果提示已签到、已兑过、未解锁、没有抽奖次数或猫猫在路上，都属正常，如实说明即可，不要反复重试。
+```
+
+这种方式不用记系统命令，每天还能顺便收到一条中文汇报。到点时保持 WorkBuddy 打开并登录即可。
+
+### 方式二：用电脑自带的定时任务（不依赖 WorkBuddy 的定时任务）
+
+**Windows**：打开 PowerShell（按 `Win + R`，输入 `powershell` 回车），把下面这行里的**路径改成你实际放脚本的文件夹**，粘贴回车：
 
 ```powershell
 schtasks /Create /TN "WorkBuddyDailyCredits" /TR 'python "C:\Users\你的用户名\Downloads\wbipc_win.py" all' /SC DAILY /ST 08:30 /F
@@ -53,9 +76,7 @@ schtasks /Create /TN "WorkBuddyDailyCredits" /TR 'python "C:\Users\你的用户�
 - 检查有没有设成功：`schtasks /Query /TN "WorkBuddyDailyCredits"`
 - 不想自动了：`schtasks /Delete /TN "WorkBuddyDailyCredits" /F`
 
-### Mac：复制一行
-
-打开「终端」，输入 `crontab -e` 回车，在文件末尾加一行（路径改成你实际放脚本的位置），保存退出：
+**Mac**：打开「终端」，输入 `crontab -e` 回车，在文件末尾加一行（路径改成你实际放脚本的位置），保存退出：
 
 ```bash
 30 8 * * * /usr/bin/python3 /Users/你的用户名/Downloads/wbipc_mac.py all
