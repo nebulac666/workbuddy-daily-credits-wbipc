@@ -40,8 +40,12 @@ PROTOCOL = 1
 HANDSHAKE_TIMEOUT_S = 5.0
 RPC_TIMEOUT_S = 20.0
 
-# 旅行地点（服务端返回为准，见 travel/config）
+# 已知旅行地点名（仅作 config 读取失败时的兜底；随机池实时从 travel/config 读取）
 LOCATIONS = {1: "咖啡馆", 2: "商场店铺", 3: "健身房", 4: "古镇客栈"}
+
+
+class BadLocation(Exception):
+    """--location 指定的地点不在服务端当前可用列表中。"""
 
 
 def ticket_id(ticket: str) -> str:
@@ -154,7 +158,7 @@ class WbipcClient:
             "protocol_max": PROTOCOL,
             "client_nonce": cnonce,
             "ticket_id": ticket_id(self.ticket),
-            "client": {"kind": "python-skill", "id": "workbuddy-checkin-win", "version": "2.2"},
+            "client": {"kind": "python-skill", "id": "workbuddy-checkin-win", "version": "2.3"},
         })
         msg = self._read_frame(dl)
         if not msg or msg.get("type") != "session_challenge":
@@ -266,13 +270,54 @@ def cmd_travel_config(c: WbipcClient) -> dict:
     return c.http("GET", _API_TRAVEL_CONFIG)
 
 
-def cmd_travel_depart(c: WbipcClient, location_id: int | None = None) -> dict:
-    lid = location_id if location_id in LOCATIONS else random.choice(list(LOCATIONS))
+def _locations(c: WbipcClient) -> tuple[list[int], dict[int, str]]:
+    """及时读服务端当前可用地点列表（含新增活动地点），失败则回退到已知列表。"""
+    try:
+        locs = (_data(cmd_travel_config(c)).get("locations") or [])
+        items = sorted(
+            ((int(x["id"]), str(x.get("name") or "")) for x in locs
+             if isinstance(x, dict) and x.get("id") is not None),
+            key=lambda p: p[0],
+        )
+        if items:
+            return [i for i, _ in items], dict(items)
+    except Exception:
+        pass
+    return list(LOCATIONS), dict(LOCATIONS)
+
+
+def cmd_travel_depart(c: WbipcClient, location_id: int | None = None,
+                      locs: tuple[list[int], dict[int, str]] | None = None) -> dict:
+    ids, names = locs or _locations(c)
+    if location_id is not None:
+        if location_id not in ids:
+            avail = " / ".join(f"{i} {names[i]}" for i in sorted(ids))
+            raise BadLocation(f"当前可用地点：{avail}；收到的是 {location_id}。")
+        lid = location_id
+    else:
+        lid = random.choice(ids)
     return c.http("POST", _API_TRAVEL_DEPART, {"location_id": lid})
 
 
 def cmd_travel_claim(c: WbipcClient) -> dict:
     return c.http("POST", _API_TRAVEL_CLAIM, {})
+
+
+def _depart_detail(c: WbipcClient) -> dict:
+    """派出后立刻回读旅行状态，取回本次已锁定的积分、时长与到达时间。"""
+    try:
+        d = _data(cmd_travel_status(c))
+    except Exception as e:
+        return {"read_error": str(e)}
+    loc = d.get("location") or {}
+    return {
+        "state": d.get("state"),
+        "location": loc.get("name"),
+        "reward_credit": d.get("reward_credit"),
+        "reward_energy": d.get("reward_energy"),
+        "duration_hours": d.get("duration_hours"),
+        "arrive_at": d.get("arrive_at"),
+    }
 
 
 def cmd_status(c: WbipcClient) -> dict:
@@ -410,6 +455,14 @@ def cmd_travel(c: WbipcClient, location_id: int | None = None) -> dict:
     status_resp = cmd_travel_status(c)
     data = _data(status_resp)
     state = data.get("state", "unknown")
+    # 及时读当前可用地点，供随机选（或校验 --location）；仅在需要派出时才请求 config
+    locs = None
+
+    def _ensure_locs():
+        nonlocal locs
+        if locs is None:
+            locs = _locations(c)
+        return locs
 
     if state == "arrived":
         claim_resp = cmd_travel_claim(c)
@@ -430,8 +483,9 @@ def cmd_travel(c: WbipcClient, location_id: int | None = None) -> dict:
         after_state = after.get("state", "unknown")
         out["state_after"] = after_state
         if after_state == "idle" and not after.get("daily_limit_reached"):
-            depart_resp = cmd_travel_depart(c, location_id)
+            depart_resp = cmd_travel_depart(c, location_id, _ensure_locs())
             out["depart"] = depart_resp
+            out["depart_detail"] = _depart_detail(c)
             out["actions"].append("depart")
             out["action"] = "claim_and_depart"
             out["state_after"] = (_data(depart_resp).get("state") or "traveling")
@@ -443,8 +497,9 @@ def cmd_travel(c: WbipcClient, location_id: int | None = None) -> dict:
     if state == "idle":
         if data.get("daily_limit_reached"):
             return {"action": "noop", "state": state, "reason": "daily_limit_reached"}
-        return {"action": "depart", "state": state,
-                "depart": cmd_travel_depart(c, location_id)}
+        depart_resp = cmd_travel_depart(c, location_id, _ensure_locs())
+        return {"action": "depart", "state": state, "state_after": "traveling",
+                "depart": depart_resp, "depart_detail": _depart_detail(c)}
     if state == "traveling":
         return {"action": "noop", "state": state,
                 "arrive_at": data.get("arrive_at"),
@@ -469,6 +524,9 @@ def cmd_all(c: WbipcClient, location_id: int | None = None) -> dict:
 def _friendly_error(e: Exception) -> dict:
     """把底层异常翻译成普通用户能看懂的话 + 建议动作。"""
     s = str(e)
+    if isinstance(e, BadLocation):
+        return {"code": "E_BAD_LOCATION", "message": "指定的地点不在服务端当前可用列表中。",
+                "action": "不传 --location 让脚本随机选，或按下面的可用地点 ID 指定。", "detail": s}
     if isinstance(e, FileNotFoundError) or _EP_NAME in s:
         return {"code": "E_NO_ENDPOINT", "message": "找不到 WorkBuddy 的通信端点文件。",
                 "action": "请先启动 WorkBuddy 桌面端并完成登录，再运行本脚本。", "detail": s}
@@ -489,7 +547,7 @@ def _friendly_error(e: Exception) -> dict:
                 "message": "通信端点校验失败（可能被另一个实例占用或端点文件过期）。",
                 "action": "关闭多余的 WorkBuddy 窗口；若仍失败，重启 WorkBuddy 桌面端后重试。",
                 "detail": s}
-    if isinstance(e, (TimeoutError, socket.timeout)) or "timed out" in s or "deadline" in s:
+    if isinstance(e, TimeoutError) or "timed out" in s or "deadline" in s:
         return {"code": "E_TIMEOUT", "message": "WorkBuddy 响应超时，桌面端可能正忙或已假死。",
                 "action": "等 10 秒后重试一次；若连续失败，重启 WorkBuddy 桌面端。", "detail": s}
     if isinstance(e, (ConnectionRefusedError, BrokenPipeError, ConnectionResetError)) \
@@ -518,15 +576,15 @@ def main():
     ap = argparse.ArgumentParser(description="WorkBuddy 每日积分助手（Windows）")
     ap.add_argument("cmd", choices=["status", "checkin", "streak", "lottery", "travel", "all", "selftest"])
     ap.add_argument("--location", type=int, default=None,
-                    help="派出旅行的地点 ID：1 咖啡馆 / 2 商场店铺 / 3 健身房 / 4 古镇客栈，不指定则随机")
+                    help="派出旅行的地点 ID（从服务端 travel/config 实时读取）；不指定则从当前可用地点中随机")
     args = ap.parse_args()
 
     loc = args.location
-    if loc is not None and loc not in LOCATIONS:
+    if loc is not None and loc <= 0:
         print(json.dumps({"ok": False, "error": {
             "code": "E_BAD_LOCATION",
-            "message": f"--location 只接受 1-4（1 咖啡馆 / 2 商场店铺 / 3 健身房 / 4 古镇客栈），收到的是 {loc}。",
-            "action": "改成 1-4 之间的整数，或干脆不传（自动随机）。"}},
+            "message": f"--location 必须是正整数地点 ID，收到的是 {loc}。",
+            "action": "不传 --location 让脚本实时读取并随机选，或传服务端当前可用的地点 ID。"}},
             ensure_ascii=False, indent=2))
         sys.exit(2)
 
