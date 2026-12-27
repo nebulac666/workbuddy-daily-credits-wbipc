@@ -109,7 +109,7 @@ class WbipcClient:
             "protocol_max": PROTOCOL,
             "client_nonce": cnonce,
             "ticket_id": ticket_id(self.ticket),
-            "client": {"kind": "python-skill", "id": "workbuddy-checkin-mac", "version": "2.3"},
+            "client": {"kind": "python-skill", "id": "workbuddy-checkin-mac", "version": "2.4"},
         })
         msg = self._read_frame(dl)
         if not msg or msg.get("type") != "session_challenge":
@@ -271,8 +271,31 @@ def _depart_detail(c: WbipcClient) -> dict:
     }
 
 
+def _growth_streak(c: WbipcClient) -> dict:
+    """只读服务端连登状态（成长中心·活跃地图 GET /activity/growth/streak）。
+
+    这是界面上「已连续登录 N 天」的唯一数据源：streak.days 由服务端按真实登录/签到记录计算，
+    与本地脚本运行次数、本地日志条数、以及「Buddy加油站」checkin 接口的 streak_days/cumulative_days
+    都无关，禁止用本地计数推断或替代。
+    """
+    data = _data(c.http("GET", _API_GROWTH_STREAK))
+    s = data.get("streak") or {}
+    rs = data.get("redemption_status") or {}
+    return {
+        "source": "GET " + _API_GROWTH_STREAK,
+        "streak_days": s.get("days") or 0,
+        "month_total_days": s.get("month_total_days") or 0,
+        "month_consumed_days": s.get("month_consumed_days") or 0,
+        "next_tier": s.get("next_tier"),
+        "next_tier_remaining": s.get("next_tier_remaining"),
+        "makeup_cards": (data.get("makeup_cards") or {}).get("balance"),
+        "tier_status": {t: rs.get(f"tier_{t}_status") for t in _REDEEM_TIERS},
+    }
+
+
 def cmd_status(c: WbipcClient) -> dict:
-    return {"checkin": cmd_checkin_status(c), "travel": cmd_travel_status(c)}
+    return {"checkin": cmd_checkin_status(c), "growth_streak": _growth_streak(c),
+            "travel": cmd_travel_status(c)}
 
 
 def cmd_streak_reward(c: WbipcClient) -> dict:
@@ -285,14 +308,19 @@ def cmd_streak_reward(c: WbipcClient) -> dict:
     """
     st = c.http("GET", _API_GROWTH_STREAK)
     data = _data(st)
-    streak = (data.get("streak") or {}).get("days") or 0
+    streak_obj = data.get("streak") or {}
+    streak = streak_obj.get("days") or 0
     rs = data.get("redemption_status") or {}
     tiers_meta = {t.get("tier"): t for t in (rs.get("tiers") or []) if isinstance(t, dict)}
 
     out = {
         "action": "noop",
+        "source": "GET " + _API_GROWTH_STREAK,
         "streak_days": streak,
-        "month_total_days": (data.get("streak") or {}).get("month_total_days") or 0,
+        "month_total_days": streak_obj.get("month_total_days") or 0,
+        "next_tier": streak_obj.get("next_tier"),
+        "next_tier_remaining": streak_obj.get("next_tier_remaining"),
+        "makeup_cards": (data.get("makeup_cards") or {}).get("balance"),
         "redeemed": [],
         "skipped": [],
     }
@@ -462,8 +490,13 @@ def cmd_travel(c: WbipcClient, location_id: int | None = None) -> dict:
 def cmd_all(c: WbipcClient, location_id: int | None = None) -> dict:
     checkin = cmd_checkin(c)
     streak_reward = cmd_streak_reward(c)
+    # 连登天数一律以服务端成长中心连登接口为准（不是本地运行次数，也不是加油站签到接口的口径）
+    streak_server = {k: streak_reward.get(k) for k in
+                     ("source", "streak_days", "month_total_days",
+                      "next_tier", "next_tier_remaining", "makeup_cards")}
     return {
         "checkin": checkin,
+        "streak_server": streak_server,
         "streak_reward": streak_reward,
         "lottery": cmd_lottery(c),  # 兑换新档位会产生抽奖次数，紧跟其后抽掉
         "travel": cmd_travel(c, location_id),
